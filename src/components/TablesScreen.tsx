@@ -15,10 +15,12 @@ import {
   parseNum,
   peakWindowActive,
   planValid,
+  ratesFor,
 } from '../lib/format'
 import { Badge, Btn, Card, EmptyState, Field, Modal, Seg, Select, TextArea, TextInput } from './ui'
 import InsightsCard from './InsightsCard'
 import { CategoryIcon, defaultCategoryIcon } from './MenuCategoryField'
+import MemberPicker from './MemberPicker'
 import ReceiptModal, { frameReceipt, type ReceiptData } from './ReceiptModal'
 import type {
   ActiveSession,
@@ -100,6 +102,7 @@ function FreeCard({ table }: { table: ClubTable }) {
       label: seatLabel(s, i),
       type: s.memberId ? 'member' : 'guest',
       memberId: s.memberId || undefined,
+      addToPlayers: !s.memberId && Boolean(s.guestName.trim()),
       team: mode === '2v2' ? s.team : undefined,
     }))
     const r = await mutate(`sessions`, {
@@ -130,11 +133,11 @@ function FreeCard({ table }: { table: ClubTable }) {
         <div>
           <div className="tc-name">{table.name}</div>
           <div className="muted small">
-            {formatCurrency(rate)}/hr · min {formatCurrency(table.rate.minCharge)}
+            {formatCurrency(rate / 60)}/min · min {formatCurrency(table.rate.minCharge)}
             {table.rate.peakHourlyRate ? (
               peakNow
                 ? <span className="money-gold"> · peak till {formatHour(table.rate.peakEndHour ?? 0)}</span>
-                : <> · peak {formatCurrency(table.rate.peakHourlyRate)}/hr {formatHourRange(table.rate.peakStartHour ?? 0, table.rate.peakEndHour ?? 0)}</>
+                : <> · peak {formatCurrency(table.rate.peakHourlyRate / 60)}/min {formatHourRange(table.rate.peakStartHour ?? 0, table.rate.peakEndHour ?? 0)}</>
             ) : null}
             {glovePrice > 0 && <> · glove {formatCurrency(glovePrice)}</>}
           </div>
@@ -178,34 +181,19 @@ function FreeCard({ table }: { table: ClubTable }) {
           return (
             <div className="seat-row" key={i}>
               <span className="seat-num">{mode === '2v2' ? seat.team : `P${i + 1}`}</span>
-              <Select
-                value={seat.memberId ?? ''}
-                aria-label={`Player ${i + 1}`}
-                style={{height:"32px"}}
-                onChange={(e) =>
-                  setSeats((list) =>
-                    list.map((s, j) =>
-                      j === i
-                        ? { ...s, memberId: e.target.value || null, guestName: '' }
-                        : s,
-                    ),
-                  )
-                }
-              >
-                <option value="">Guest</option>
-                {members.map((m) => (
-                  <option
-
-                    key={m.id}
-                    value={m.id}
-                    disabled={others.has(m.id)}
-                    style={ m.dueAmount > 0 ? { color: 'var(--accent-red)', fontWeight: 700 , } : undefined}
-                  >
-                    {m.name}
-                    {m.dueAmount > 0 ? ` (due ${formatCurrency(m.dueAmount)})` : ''}
-                  </option>
-                ))}
-              </Select>
+              <div className="stack-xs">
+                <MemberPicker
+                  members={members}
+                  value={seat.memberId}
+                  disabledIds={others}
+                  ariaLabel={`Player ${i + 1}`}
+                  onChange={(memberId) =>
+                    setSeats((list) =>
+                      list.map((s, j) => j === i ? { ...s, memberId, guestName: '' } : s),
+                    )
+                  }
+                />
+              </div>
               {!seat.memberId && (
                 <TextInput
                 style={{height:"32px"}}
@@ -275,7 +263,7 @@ function FreeCard({ table }: { table: ClubTable }) {
       </div>
 
       <Btn variant="green" style={{height:"32px"}} className="btn-block" loading={busy} onClick={start}>
-        <Play size={13} /> Start Game · {formatCurrency(rate)}/hr
+        <Play size={13} /> Start Game · {formatCurrency(rate / 60)}/min
       </Btn>
       <Modal
         open={confirmStart}
@@ -290,9 +278,12 @@ function FreeCard({ table }: { table: ClubTable }) {
         }
       >
         <p className="muted small">
-          Start {table.name} for {seats.map(seatLabel).join(', ')} at {formatCurrency(rate)}/hr?
+          Start {table.name} for {seats.map(seatLabel).join(', ')} at {formatCurrency(rate / 60)}/min?
           {parseNum(advance) > 0 ? ` Advance: ${formatCurrency(parseNum(advance))}.` : ''}
         </p>
+        {seats.some((seat) => !seat.memberId && seat.guestName.trim()) && (
+          <p className="muted small">Guest names entered here will be added to Players so their bills and dues can be tracked.</p>
+        )}
       </Modal>
     </Card>
   )
@@ -504,7 +495,7 @@ function MoveModal({ session, table, onClose }: { session: ActiveSession; table:
             <Select value={targetId} onChange={(e) => setTargetId(e.target.value)} autoFocus>
               <option value="">Select table…</option>
               {freeTables.map((t) => (
-                <option key={t.id} value={t.id}>{t.name} · {formatCurrency(t.rate.hourlyRate)}/hr</option>
+                <option key={t.id} value={t.id}>{t.name} · {formatCurrency(ratesFor(t, session.players.length) / 60)}/min</option>
               ))}
             </Select>
           )}
@@ -528,6 +519,10 @@ function OccupiedCard({ table, session }: { table: ClubTable; session: ActiveSes
   const [guestName, setGuestName] = useState('')
   const [playerTeam, setPlayerTeam] = useState<Team>('A')
   const [playerSaving, setPlayerSaving] = useState(false)
+  const [editingPlayer, setEditingPlayer] = useState<SessionPlayer | null>(null)
+  const [editedPlayerName, setEditedPlayerName] = useState('')
+  const [renameMemberId, setRenameMemberId] = useState('')
+  const [renameSaving, setRenameSaving] = useState(false)
   const members = useMemo(() => (data?.members ?? []).filter((m) => m.active), [data])
   const availableMembers = members.filter((m) => !session.players.some((p) => p.memberId === m.id))
 
@@ -599,6 +594,39 @@ function OccupiedCard({ table, session }: { table: ClubTable; session: ActiveSes
     }
   }
 
+  const renamePlayer = async () => {
+    const name = editedPlayerName.trim()
+    if (!editingPlayer || (!renameMemberId && !name)) {
+      toast.error('Enter a player name')
+      return
+    }
+    const selectedMember = members.find((member) => member.id === renameMemberId)
+    const selectedName = selectedMember?.name
+    if (renameMemberId && !selectedName) {
+      toast.error('Selected player is no longer available')
+      return
+    }
+    const playerId = editingPlayer.pid ?? editingPlayer.id
+    setRenameSaving(true)
+    const result = await mutate(`sessions/${session.id}`, {
+      method: 'PATCH',
+      body: {
+        notes: session.notes ?? '',
+        players: [{
+          pid: playerId,
+          label: renameMemberId ? selectedName ?? '' : name,
+          type: renameMemberId ? 'member' : editingPlayer.type,
+          ...(renameMemberId ? { memberId: renameMemberId } : editingPlayer.memberId ? { memberId: editingPlayer.memberId } : {}),
+        }],
+      },
+      toast: renameMemberId
+        ? `Player changed · ${selectedName}`
+        : `Player name updated · ${name}`,
+    })
+    setRenameSaving(false)
+    if (result) setEditingPlayer(null)
+  }
+
   const attached = session.items ?? []
   const attachedTotal = attached.reduce((s, l) => s + (l.amount ?? 0), 0)
 
@@ -608,7 +636,7 @@ function OccupiedCard({ table, session }: { table: ClubTable; session: ActiveSes
         <div>
           <div className="tc-name">{table.name}</div>
           <div className="muted small">
-            {formatCurrency(session.hourlyRate)}/hr{session.matchMode === '2v2' ? ' · 2v2' : ''}
+            {formatCurrency(session.hourlyRate / 60)}/min{session.matchMode === '2v2' ? ' · 2v2' : ''}
           </div>
         </div>
         <div className="row" style={{ gap: 4 }}>
@@ -622,7 +650,15 @@ function OccupiedCard({ table, session }: { table: ClubTable; session: ActiveSes
           ≈ {formatCurrency(est.amount)} <span className="muted small">so far · {est.minutes}m running</span>
         </span>
       </div>
-      <PlayerChips players={session.players} matchMode={session.matchMode} />
+      <PlayerChips
+        players={session.players}
+        matchMode={session.matchMode}
+        onEdit={(player) => {
+          setEditingPlayer(player)
+          setEditedPlayerName(player.label)
+          setRenameMemberId('')
+        }}
+      />
       <GloveChips session={session} />
       {(session.advancePaid ?? 0) > 0 && (
         <p className="small money-green qa-hint"><Banknote size={11} /> Advance received {formatCurrency(session.advancePaid)} — will adjust on the bill</p>
@@ -710,24 +746,19 @@ function OccupiedCard({ table, session }: { table: ClubTable; session: ActiveSes
         }
       >
         <div className="add-player-form">
-          <Field label="Select a member">
-            <Select
+          <div className="field">
+            <span className="field-label">Select a member</span>
+            <MemberPicker
+              members={availableMembers}
               value={playerMemberId}
-              onChange={(e) => {
-                setPlayerMemberId(e.target.value)
-                if (e.target.value) setGuestName('')
+              ariaLabel="Select player"
+              onChange={(memberId) => {
+                setPlayerMemberId(memberId ?? '')
+                if (memberId) setGuestName('')
               }}
-              autoFocus
-            >
-              <option value="">Choose a member…</option>
-              {availableMembers.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name}{m.dueAmount > 0 ? ` · due ${formatCurrency(m.dueAmount)}` : ''}
-                </option>
-              ))}
-            </Select>
+            />
             {availableMembers.length === 0 && <span className="muted small">All active members are already in this session.</span>}
-          </Field>
+          </div>
           <div className="add-player-divider"><span>OR</span></div>
           <Field label="Guest name">
             <TextInput
@@ -744,6 +775,50 @@ function OccupiedCard({ table, session }: { table: ClubTable; session: ActiveSes
           </Field>
         </div>
         {session.matchMode === '2v2' && <Seg ariaLabel="Team" value={playerTeam} onChange={(v) => setPlayerTeam(v as Team)} options={[{ value: 'A', label: 'Team A' }, { value: 'B', label: 'Team B' }]} />}
+      </Modal>
+      <Modal
+        open={editingPlayer !== null}
+        onClose={() => { if (!renameSaving) setEditingPlayer(null) }}
+        title="Edit player name"
+        width={360}
+        footer={
+          <>
+            <Btn variant="ghost" disabled={renameSaving} onClick={() => setEditingPlayer(null)}>Cancel</Btn>
+            <Btn variant="green" loading={renameSaving} disabled={!renameMemberId && !editedPlayerName.trim()} onClick={() => void renamePlayer()}>
+              {renameMemberId ? 'Change player' : 'Save name'}
+            </Btn>
+          </>
+        }
+      >
+        <Field label="Select another player (optional)" hint="Choose a player from your Players list to replace this seat.">
+          <MemberPicker
+            members={members}
+            value={renameMemberId || null}
+            disabledIds={new Set(
+              session.players
+                .filter((player) => player.id !== editingPlayer?.id)
+                .map((player) => player.memberId)
+                .filter((memberId): memberId is string => Boolean(memberId)),
+            )}
+            ariaLabel="Select another player"
+            emptyLabel="Select player from Players"
+            includeGuest={false}
+            onChange={(memberId) => {
+              setRenameMemberId(memberId ?? '')
+              setEditedPlayerName(memberId ? members.find((member) => member.id === memberId)?.name ?? '' : editingPlayer?.label ?? '')
+            }}
+          />
+        </Field>
+        <Field label="Player name" hint={renameMemberId ? 'Selected member name will be used.' : 'This changes the name for this game only.'}>
+          <TextInput
+            value={editedPlayerName}
+            maxLength={80}
+            autoFocus={!renameMemberId}
+            disabled={Boolean(renameMemberId)}
+            onChange={(e) => setEditedPlayerName(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') void renamePlayer() }}
+          />
+        </Field>
       </Modal>
     </Card>
   )
@@ -783,14 +858,24 @@ function GloveChips({ session }: { session: ActiveSession }) {
   )
 }
 
-function PlayerChips({ players, matchMode }: { players: SessionPlayer[]; matchMode: MatchMode }) {
+function PlayerChips({ players, matchMode, onEdit }: {
+  players: SessionPlayer[]
+  matchMode: MatchMode
+  onEdit: (player: SessionPlayer) => void
+}) {
   return (
-    <div className="chip-row">
+    <div className="chip-row" aria-label="Players in this game">
       {players.map((p) => (
-        <span key={p.id} className={`chip${matchMode === '2v2' ? ` team-${p.team}` : ''}`}>
-          {matchMode === '2v2' ? `${p.team} · ` : ''}
-          {p.label}
-        </span>
+        <button
+          key={p.id}
+          type="button"
+          className={`chip${matchMode === '2v2' ? ` team-${p.team}` : ''}`}
+          title={`Edit ${p.label}`}
+          aria-label={`Edit player name ${p.label}`}
+          onClick={() => onEdit(p)}
+        >
+          <Pencil size={10} /> {matchMode === '2v2' ? `${p.team} · ` : ''}{p.label}
+        </button>
       ))}
     </div>
   )
@@ -1168,7 +1253,7 @@ function FinalBillCard({ table, session, onConfirmed }: { table: ClubTable; sess
         </div>
       </div>
       <div className="split-mode-row">
-        <span className={split ? 'money-green' : 'muted'}>
+        <span className={split ? 'money-green' : !is2v2 && payers.length > 0 ? 'payer-summary' : 'muted'}>
           {split
             ? `Split equally · about ${formatCurrency(splitShare(0))} each`
             : is2v2
@@ -1203,13 +1288,13 @@ function FinalBillCard({ table, session, onConfirmed }: { table: ClubTable; sess
             <button
               key={t}
               type="button"
-              className={`team-btn${teamPick === t ? ' active' : ''}`}
+              className={`team-btn${teamPick === t ? ' active' : teamPick ? ' payer' : ''}`}
               onClick={() => pickTeam(t)}
             >
               <span className="team-title">Team {t}</span>
-              <span className="team-names">
+              <span className={`team-names${teamPick && teamPick !== t ? ' payer' : ''}`}>
                 {teamOf(t).map((p, i) => (
-                  <span key={p.id} className={p.memberId && (memberById.get(p.memberId)?.dueAmount ?? 0) > 0 ? 'money-red' : ''}>
+                  <span key={p.id} className={teamPick && teamPick !== t || (p.memberId && (memberById.get(p.memberId)?.dueAmount ?? 0) > 0) ? 'money-red' : ''}>
                     {i > 0 ? ' · ' : ''}{p.label}
                   </span>
                 ))}
@@ -1229,11 +1314,11 @@ function FinalBillCard({ table, session, onConfirmed }: { table: ClubTable; sess
               <div className={`win-chip-wrap${guest ? ' has-guest-edit' : ''}`} key={p.id}>
                 <button
                   type="button"
-                  className={`win-chip${!payer && payers.length > 0 ? ' win' : ''}`}
+                  className={`win-chip${payer ? ' payer' : payers.length > 0 ? ' win' : ''}`}
                   onClick={() => togglePayer(p.id)}
                   title={payer ? 'Payer' : 'Winner'}
                 >
-                  <span className={p.memberId && (memberById.get(p.memberId)?.dueAmount ?? 0) > 0 ? 'money-red' : ''}>{p.label}</span>
+                  <span className={payer || (p.memberId && (memberById.get(p.memberId)?.dueAmount ?? 0) > 0) ? 'money-red' : ''}>{p.label}</span>
                   <span className={!payer && payers.length > 0 ? 'money-green' : payer ? 'money-red' : 'muted'}>
                     {payers.length === 0 ? 'Tap to set payer' : payer ? 'Pays' : 'Winner'}
                   </span>

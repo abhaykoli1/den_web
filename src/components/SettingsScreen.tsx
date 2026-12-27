@@ -7,7 +7,7 @@ import { useTheme } from '../context/ThemeContext'
 import { useToast } from '../context/ToastContext'
 import { dateStamp, downloadJson } from '../lib/csv'
 import { downloadXlsx, xlsxName, type SheetDef, type SheetRow } from '../lib/xlsx'
-import { formatCurrency, formatDateTime, formatHourRange, parseNum, titleCase } from '../lib/format'
+import { formatCurrency, formatDateTime, formatHourRange, parseNum, ratesFor, titleCase } from '../lib/format'
 import {
   Badge,
   Btn,
@@ -29,15 +29,18 @@ function TableModal({ onClose, table }: { onClose: () => void; table: ClubTable 
   const rate = table?.rate
   const [name, setName] = useState(table?.name ?? '')
   const [sport, setSport] = useState(table?.sport ?? 'snooker')
-  const [billingMode, setBillingMode] = useState(table?.rate?.billingMode ?? 'hourly')
+  const billingMode = table?.rate?.billingMode ?? 'hourly'
   const [lightEnabled, setLightEnabled] = useState(table?.lightEnabled ?? false)
-  const [hourly, setHourly] = useState(String(rate?.hourlyRate ?? ''))
-  const [p2, setP2] = useState(String(rate?.ratesByPlayers?.['2'] ?? ''))
-  const [p3, setP3] = useState(String(rate?.ratesByPlayers?.['3'] ?? ''))
-  const [p4, setP4] = useState(String(rate?.ratesByPlayers?.['4'] ?? ''))
+  const [baseRate, setBaseRate] = useState(() => {
+    const hourlyRate = rate?.ratesByPlayers?.['2'] ?? rate?.hourlyRate
+    if (hourlyRate == null) return ''
+    return String(billingMode === 'hourly' ? hourlyRate / 60 : hourlyRate)
+  })
+  const [extraPlayerRateEnabled, setExtraPlayerRateEnabled] = useState(rate?.extraPlayerRateEnabled ?? false)
+  const [extraPlayerRatePerMinute, setExtraPlayerRatePerMinute] = useState(String(rate?.extraPlayerRatePerMinute ?? ''))
   const [minCharge, setMinCharge] = useState(String(rate?.minCharge ?? 20))
   const [sortOrder, setSortOrder] = useState(String(table?.sortOrder ?? 0))
-  const [peakRate, setPeakRate] = useState(rate?.peakHourlyRate ? String(rate.peakHourlyRate) : '')
+  const [peakRate, setPeakRate] = useState(rate?.peakHourlyRate ? String(rate.peakHourlyRate / 60) : '')
   const [peakFrom, setPeakFrom] = useState(rate?.peakStartHour != null ? String(rate.peakStartHour) : '18')
   const [peakTo, setPeakTo] = useState(rate?.peakEndHour != null ? String(rate.peakEndHour) : '23')
   const [glove, setGlove] = useState(rate?.glovePrice ? String(rate.glovePrice) : '')
@@ -56,19 +59,21 @@ function TableModal({ onClose, table }: { onClose: () => void; table: ClubTable 
       toast.error('Peak start and end hour cannot be the same')
       return
     }
-    setBusy(true)
-    const ratesByPlayers: Record<string, number> = {}
-    for (const [k, v] of [['2', p2], ['3', p3], ['4', p4]] as const) {
-      const n = parseNum(v)
-      if (n > 0) ratesByPlayers[k] = n
+    const extraRate = parseNum(extraPlayerRatePerMinute)
+    if (billingMode === 'hourly' && extraPlayerRateEnabled && extraRate <= 0) {
+      toast.error('Enter a per-minute charge for each extra player')
+      return
     }
+    setBusy(true)
     const body = {
       name: name.trim(),
       sport,
       billingMode,
       lightEnabled,
-      hourlyRate: parseNum(hourly),
-      ratesByPlayers,
+      hourlyRate: parseNum(baseRate) * (billingMode === 'hourly' ? 60 : 1),
+      ratesByPlayers: {},
+      extraPlayerRateEnabled: billingMode === 'hourly' && extraPlayerRateEnabled,
+      extraPlayerRatePerMinute: billingMode === 'hourly' && extraPlayerRateEnabled ? extraRate : 0,
       minCharge: parseNum(minCharge),
       sortOrder: Math.trunc(parseNum(sortOrder)),
       active: table?.active ?? true,
@@ -86,14 +91,14 @@ function TableModal({ onClose, table }: { onClose: () => void; table: ClubTable 
           },
           toast:
             peak > 0
-              ? `Table updated · peak ${formatCurrency(peak)}/hr ${formatHourRange(fromH, toH)}`
+              ? `Table updated · peak ${formatCurrency(peak)}/min ${formatHourRange(fromH, toH)}`
               : 'Table updated',
         })
       : await mutate('tables', {
           body: {
             ...body,
             glovePrice: gloveAmt,
-            ...(peak > 0 ? { peakHourlyRate: peak, peakStartHour: fromH, peakEndHour: toH } : {}),
+            ...(peak > 0 ? { peakHourlyRate: peak * 60, peakStartHour: fromH, peakEndHour: toH } : {}),
           },
           toast: 'Table added',
         })
@@ -117,16 +122,35 @@ function TableModal({ onClose, table }: { onClose: () => void; table: ClubTable 
       <div className="form-grid two">
         <Field label="Game name"><TextInput value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="Pool / PS / Snooker" /></Field>
         <Field label="Sport"><Select value={sport} onChange={(e) => setSport(e.target.value)}>{['snooker','pool','billiards','badminton','pickleball','table_tennis','tennis','box_cricket','football','basketball','gaming','arcade'].map((v) => <option key={v} value={v}>{titleCase(v)}</option>)}</Select></Field>
-        <Field label="Billing type"><Select value={billingMode} onChange={(e) => setBillingMode(e.target.value as typeof billingMode)}><option value="hourly">Per hour</option><option value="per_frame">Per frame</option><option value="per_game">Per game</option><option value="flat">Flat session</option></Select></Field>
         <Field label="Smart table light"><Select value={lightEnabled ? 'on' : 'off'} onChange={(e) => setLightEnabled(e.target.value === 'on')}><option value="off">Disabled</option><option value="on">Enabled (demo simulation)</option></Select></Field>
-        <Field label={billingMode === 'hourly' ? 'Default hourly rate' : billingMode === 'flat' ? 'Flat session price' : 'Price per unit'}><TextInput inputMode="decimal" value={hourly} onChange={(e) => setHourly(e.target.value)} placeholder="240" /></Field>
-        <Field label="2P rate (optional)"><TextInput inputMode="decimal" value={p2} onChange={(e) => setP2(e.target.value)} placeholder="blank = default" /></Field>
-        <Field label="3P rate (optional)"><TextInput inputMode="decimal" value={p3} onChange={(e) => setP3(e.target.value)} /></Field>
-        <Field label="4P rate (optional)"><TextInput inputMode="decimal" value={p4} onChange={(e) => setP4(e.target.value)} /></Field>
+        <Field label={billingMode === 'hourly' ? 'Rate for first 2 players (₹/min)' : billingMode === 'flat' ? 'Flat session price' : 'Price per unit'}>
+          <TextInput inputMode="decimal" value={baseRate} onChange={(e) => setBaseRate(e.target.value)} placeholder={billingMode === 'hourly' ? 'e.g. 4.70' : '240'} />
+        </Field>
+        {billingMode === 'hourly' && (
+          <>
+            <Field label="Extra player pricing">
+              <div className="club-switch-toggle">
+                <span className={`cs-label ${extraPlayerRateEnabled ? 'cs-open' : 'cs-closed'}`}>{extraPlayerRateEnabled ? 'ON' : 'OFF'}</span>
+                <button
+                  type="button"
+                  className={`switch${extraPlayerRateEnabled ? ' on' : ''}`}
+                  aria-pressed={extraPlayerRateEnabled}
+                  aria-label={extraPlayerRateEnabled ? 'Disable extra-player pricing' : 'Enable extra-player pricing'}
+                  onClick={() => setExtraPlayerRateEnabled((enabled) => !enabled)}
+                />
+              </div>
+            </Field>
+            {extraPlayerRateEnabled && (
+              <Field label="Each extra player (₹/min)" hint="Added per player above the first two">
+                <TextInput inputMode="decimal" value={extraPlayerRatePerMinute} onChange={(e) => setExtraPlayerRatePerMinute(e.target.value)} placeholder="e.g. 1.00" />
+              </Field>
+            )}
+          </>
+        )}
         <Field label="Minimum charge"><TextInput inputMode="decimal" value={minCharge} onChange={(e) => setMinCharge(e.target.value)} /></Field>
         <Field label="Sort order"><TextInput inputMode="numeric" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} /></Field>
-        <Field label="Peak ₹/hr (blank = off)" hint="evening rush rate">
-          <TextInput inputMode="decimal" value={peakRate} onChange={(e) => setPeakRate(e.target.value)} placeholder="e.g. 350" />
+        <Field label="Peak rate ₹/min (blank = off)" hint="evening rush rate">
+          <TextInput inputMode="decimal" value={peakRate} onChange={(e) => setPeakRate(e.target.value)} placeholder="e.g. 5.80" />
         </Field>
         <Field label="Peak window (hour 0–23)" hint="start–end, e.g. 18 to 23">
           <div className="row">
@@ -142,7 +166,7 @@ function TableModal({ onClose, table }: { onClose: () => void; table: ClubTable 
       {peakRate && parseNum(peakRate) > 0 && (
         <p className="muted small">
           During the peak window the table runs {parseNum(peakTo) < parseNum(peakFrom) ? '(crossing midnight) ' : ''}at 
-          <b className="money-gold">{formatCurrency(parseNum(peakRate))}/hr</b> (per-player rates paused). Normal rate applies otherwise.
+          <b className="money-gold">{formatCurrency(parseNum(peakRate))}/min</b>; the extra-player charge still applies when enabled. Normal rate applies otherwise.
         </p>
       )}
     </Modal>
@@ -552,6 +576,7 @@ export default function SettingsScreen({ section = 'home' }: { section?: Setting
         {/* ---------------------------------------------------- Club settings */}
       {section === 'club' && (
         <div style={{marginTop:10}}>
+          <Card className="club-settings-card">
           {/* <div className="section-head">
             <div className="section-title">Club Settings</div>
             <span className="club-switch-toggle">
@@ -637,6 +662,7 @@ export default function SettingsScreen({ section = 'home' }: { section?: Setting
             <Btn variant="green" loading={savingClub} onClick={saveClub}>Save Settings</Btn>
           </span>
           </div>
+          </Card>
         </div>
       )}
 
@@ -649,26 +675,15 @@ export default function SettingsScreen({ section = 'home' }: { section?: Setting
               <Plus size={12} /> Add
             </Btn>
           </div>
-          <div className="menu-list">
+          <div className="game-pricing-grid">
             {tables.map((t) => (
-              <div key={t.id} className={`menu-row${t.active ? '' : ' inactive'}`}>
-                <span className="menu-name">
-                  {t.name}
-                  {!t.active && <Badge kind="muted">disabled</Badge>}
-                </span>
-                <span className="muted small wrap">
-                  {formatCurrency(t.rate.hourlyRate)}{t.rate.billingMode === 'per_frame' ? '/frame' : t.rate.billingMode === 'per_game' ? '/game' : t.rate.billingMode === 'flat' ? '/session' : '/hr'}
-                  {' '}· {titleCase(t.sport ?? 'snooker')}{t.lightEnabled ? ` · Light ${t.lightState ?? 'off'} (simulated)` : ''}
-                  {/* {t.rate.ratesByPlayers && Object.keys(t.rate.ratesByPlayers).length > 0 && (
-                    <> · {Object.entries(t.rate.ratesByPlayers).map(([k, v]) => `${k}P ${formatCurrency(v)}`).join(' ')}</>
-                  )} */}
-                  {' '}· min {formatCurrency(t.rate.minCharge)}
-                  {/* {t.rate.peakHourlyRate ? (
-                    <> · <span className="money-gold">peak {formatCurrency(t.rate.peakHourlyRate)}/hr {formatHourRange(t.rate.peakStartHour ?? 0, t.rate.peakEndHour ?? 0)}</span></>
-                  ) : null} */}
-                  {(t.rate.glovePrice ?? 0) > 0 && <> · glove {formatCurrency(t.rate.glovePrice)}</>}
-                </span>
-                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <Card key={t.id} className={`game-pricing-card${t.active ? '' : ' inactive'}`}>
+                <div className="game-pricing-card-head">
+                  <div className="game-pricing-title">
+                    <span>{t.name}</span>
+                    {!t.active && <Badge kind="muted">disabled</Badge>}
+                  </div>
+                  <div className="game-pricing-actions">
                   {t.lightEnabled && <button className="btn-icon" aria-label={`Toggle simulated light ${t.name}`} title={`Simulated light ${t.lightState ?? 'off'} · toggle`} onClick={() => void toggleLight(t)}><Sun size={12} className={t.lightState === 'on' ? 'money-gold' : 'muted'} /></button>}
                   <button className="btn-icon" aria-label={`${t.active ? 'Disable' : 'Enable'} ${t.name}`} title={t.active ? 'Disable' : 'Enable'} onClick={() => toggleTable(t)}>
                     <Power size={12} className={t.active ? 'ok' : 'off'} />
@@ -679,8 +694,28 @@ export default function SettingsScreen({ section = 'home' }: { section?: Setting
                   <button className="btn-icon danger" aria-label={`Delete ${t.name}`} title="Delete" onClick={() => setDelTable(t)}>
                     <Trash2 size={12} />
                   </button>
+                  </div>
                 </div>
-              </div>
+                <div className="game-pricing-rate">
+                  {t.rate.billingMode === 'hourly'
+                    ? <><b>{formatCurrency(ratesFor(t, 2) / 60)}/min</b> <span className="muted">(first 2)</span></>
+                    : <b>{formatCurrency(t.rate.hourlyRate)}{t.rate.billingMode === 'per_frame' ? '/frame' : t.rate.billingMode === 'per_game' ? '/game' : '/session'}</b>}
+                </div>
+                <div className="settings-plan-details">
+                  {t.rate.billingMode === 'hourly' && t.rate.extraPlayerRateEnabled && (
+                    <span>+{formatCurrency(t.rate.extraPlayerRatePerMinute ?? 0)}/min per extra player</span>
+                  )}
+                  <span>{titleCase(t.sport ?? 'snooker')}</span>
+                  <span>Minimum {formatCurrency(t.rate.minCharge)}</span>
+                  {t.rate.peakHourlyRate ? (
+                    <span className="money-gold">
+                      Peak {formatCurrency(t.rate.peakHourlyRate / 60)}/min · {formatHourRange(t.rate.peakStartHour ?? 0, t.rate.peakEndHour ?? 0)}
+                    </span>
+                  ) : null}
+                  {t.lightEnabled && <span>Light {t.lightState ?? 'off'} (simulated)</span>}
+                  {(t.rate.glovePrice ?? 0) > 0 && <span>Glove {formatCurrency(t.rate.glovePrice)}</span>}
+                </div>
+              </Card>
             ))}
             {tables.length === 0 && <p className="muted small">No games yet.</p>}
           </div>
@@ -697,32 +732,37 @@ export default function SettingsScreen({ section = 'home' }: { section?: Setting
             </Btn>
           </div>
           <p className="muted small">Wallet = prepaid credit</p>  <p className="muted small">Pass = frame pack </p>  <p className="muted small"> Monthly = premium table % discount</p>
-          <div className="menu-list">
+          <div className="settings-card-grid">
             {plans.map((p) => (
-              <div key={p.id} className={`menu-row${p.active ? '' : ' inactive'}`}>
-                <span className="menu-name">
-                  {p.name}
-                  <Badge kind="gold">{titleCase(p.type)}</Badge>
-                  {p.isDefault && <Badge kind="blue">default</Badge>}
-                  {!p.active && <Badge kind="muted">disabled</Badge>}
-                </span>
-                <span className="muted small nowrap">
-                  {formatCurrency(p.amount)}
-                  {p.type === 'wallet' && ` → ${formatCurrency(p.value)} wallet`}
-                  {p.type === 'pass' && ` → ${Math.trunc(p.value)} frames`}
-                  {p.type === 'monthly' && ` → ${p.tableDiscountPercent}% off`}
-                  {p.days > 0 ? ` · ${p.days}d` : ' · no expiry'}
-                </span>
-                <button className="btn-icon" aria-label={`${p.active ? 'Disable' : 'Enable'} ${p.name}`} title={p.active ? 'Disable' : 'Enable'} onClick={() => togglePlan(p)}>
-                  <Power size={12} className={p.active ? 'ok' : 'off'} />
-                </button>
-                <button className="btn-icon" aria-label={`Edit ${p.name}`} title="Edit" onClick={() => setPlanModal({ plan: p })}>
-                  <Pencil size={12} />
-                </button>
-                <button className="btn-icon danger" aria-label={`Delete ${p.name}`} title="Delete" onClick={() => setDelPlan(p)}>
-                  <Trash2 size={12} />
-                </button>
-              </div>
+              <Card key={p.id} className={`settings-plan-card${p.active ? '' : ' inactive'}`}>
+                <div className="settings-plan-head">
+                  <div className="settings-plan-title">
+                    <span>{p.name}</span>
+                    <Badge kind="gold">{titleCase(p.type)}</Badge>
+                    {p.isDefault && <Badge kind="blue">default</Badge>}
+                    {!p.active && <Badge kind="muted">disabled</Badge>}
+                  </div>
+                  <div className="game-pricing-actions">
+                    <button className="btn-icon" aria-label={`${p.active ? 'Disable' : 'Enable'} ${p.name}`} title={p.active ? 'Disable' : 'Enable'} onClick={() => togglePlan(p)}>
+                      <Power size={12} className={p.active ? 'ok' : 'off'} />
+                    </button>
+                    <button className="btn-icon" aria-label={`Edit ${p.name}`} title="Edit" onClick={() => setPlanModal({ plan: p })}>
+                      <Pencil size={12} />
+                    </button>
+                    <button className="btn-icon danger" aria-label={`Delete ${p.name}`} title="Delete" onClick={() => setDelPlan(p)}>
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </div>
+                <div className="settings-plan-price">{formatCurrency(p.amount)} <span className="muted small">price</span></div>
+                <div className="game-pricing-details">
+                  {p.type === 'wallet' && <span>Wallet credit {formatCurrency(p.value)}</span>}
+                  {p.type === 'pass' && <span>{Math.trunc(p.value)} frames</span>}
+                  {p.type === 'monthly' && <span>{p.tableDiscountPercent}% table discount</span>}
+                  <span>{p.days > 0 ? `${p.days} days validity` : 'No expiry'}</span>
+                </div>
+                {p.description && <p className="muted small settings-plan-description">{p.description}</p>}
+              </Card>
             ))}
             {plans.length === 0 && <p className="muted small">No plans yet — create wallet, pass or monthly plans to sell to members.</p>}
           </div>

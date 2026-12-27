@@ -181,14 +181,11 @@ function DueRow({ member, clubName, frames, canManageDue }: { member: Member; cl
       toast.error('Enter a valid payment amount')
       return
     }
-    if (amt > member.dueAmount) {
-      toast.error(`Overpayment not allowed — due is ${formatCurrency(member.dueAmount)}`)
-      return
-    }
+    const walletCredit = Math.max(0, amt - member.dueAmount)
     setBusy(true)
     const r = await mutate(`members/${member.id}/payments`, {
       body: { amount: amt, mode },
-      toast: `Payment recorded · ${member.name} · ${formatCurrency(amt)} ${mode.toUpperCase()}`,
+      toast: `Payment recorded · ${member.name} · ${formatCurrency(amt)} ${mode.toUpperCase()}${walletCredit > 0 ? ` · ${formatCurrency(walletCredit)} added to wallet` : ''}`,
     })
     setBusy(false)
     if (r) {
@@ -290,6 +287,11 @@ function DueRow({ member, clubName, frames, canManageDue }: { member: Member; cl
             ]}
           />
           <Btn variant="green" size="sm" style={{height:"32px"}} loading={busy} onClick={collect}>Collect</Btn>
+          {parseNum(amount) > member.dueAmount && (
+            <span className="small money-gold due-collect-overpayment">
+              {formatCurrency(parseNum(amount) - member.dueAmount)} extra will be added to this player’s wallet.
+            </span>
+          )}
         </div>
       )}
       {gamesOpen && <MemberGamesModal member={member} frames={frames} onClose={() => setGamesOpen(false)} />}

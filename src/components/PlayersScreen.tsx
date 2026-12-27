@@ -302,6 +302,7 @@ function PlayerCard({ member, onEdit, onDelete, onRecord }: {
   }, [member.id, member.updatedAt])
 
   const category = derivedCategory(member)
+  const cardTone = member.dueAmount > 0 ? 'due' : member.walletBalance > 0 ? 'wallet' : 'normal'
 
   // One tap → member gets their wallet/pass/due snapshot on email.
   const notify = async () => {
@@ -354,7 +355,7 @@ function PlayerCard({ member, onEdit, onDelete, onRecord }: {
 
   return (
     <>
-    <Card className={`player-card player-card-${category}${member.active ? '' : ' inactive'}`}>
+    <Card className={`player-card player-card-${cardTone}${member.active ? '' : ' inactive'}`}>
       <div className="player-card-head">
         <span className="player-avatar" aria-hidden="true">{member.name.trim().charAt(0).toUpperCase() || '?'}</span>
         <div className="player-identity">

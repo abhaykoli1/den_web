@@ -121,6 +121,10 @@ export function calcTableAmount(
 }
 
 export function ratesFor(table: ClubTable, playerCount: number): number {
+  if (table?.rate?.extraPlayerRateEnabled) {
+    const extras = Math.max(0, playerCount - 2)
+    return Number(table.rate.hourlyRate || 0) + extras * Number(table.rate.extraPlayerRatePerMinute || 0) * 60
+  }
   const keyed = table?.rate?.ratesByPlayers?.[String(playerCount)]
   if (keyed) return Number(keyed)
   return Number(table?.rate?.hourlyRate || 0)
@@ -138,7 +142,10 @@ export function peakWindowActive(rate?: TableRate | null, at = new Date()): bool
 
 /** Display estimate for the rate a NEW session would get right now. */
 export function effectiveRate(table: ClubTable, playerCount: number, at = new Date()): number {
-  if (peakWindowActive(table?.rate, at)) return Number(table!.rate.peakHourlyRate)
+  if (peakWindowActive(table?.rate, at)) {
+    const extras = table.rate.extraPlayerRateEnabled ? Math.max(0, playerCount - 2) : 0
+    return Number(table.rate.peakHourlyRate) + extras * Number(table.rate.extraPlayerRatePerMinute || 0) * 60
+  }
   return ratesFor(table, playerCount)
 }
 

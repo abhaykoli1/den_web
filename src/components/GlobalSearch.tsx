@@ -13,7 +13,7 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { useClub } from '../context/ClubContext'
-import { formatCurrency } from '../lib/format'
+import { formatCurrency, ratesFor } from '../lib/format'
 import { Modal } from './ui'
 
 interface SearchHit {
@@ -103,7 +103,7 @@ export default function GlobalSearch({ open, onOpenChange }: { open: boolean; on
         icon: Grid3x3,
         group: 'Tables',
         label: t.name,
-        sub: `${formatCurrency(t.rate.hourlyRate)}/hr${t.active !== false ? '' : ' · disabled'}`,
+        sub: `${t.rate.billingMode === 'hourly' ? `${formatCurrency(ratesFor(t, 2) / 60)}/min` : `${formatCurrency(t.rate.hourlyRate)}/${t.rate.billingMode === 'per_frame' ? 'frame' : t.rate.billingMode === 'per_game' ? 'game' : 'session'}`}${t.active !== false ? '' : ' · disabled'}`,
         to: '/tables',
       }))
 

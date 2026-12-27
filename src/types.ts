@@ -109,6 +109,8 @@ export interface TableRate {
   hourlyRate: number
   billingMode?: 'hourly' | 'per_frame' | 'per_game' | 'flat'
   ratesByPlayers?: Record<string, number>
+  extraPlayerRateEnabled?: boolean
+  extraPlayerRatePerMinute?: number
   minCharge: number
   peakHourlyRate?: number | null
   peakStartHour?: number | null
