@@ -62,6 +62,7 @@ export default function App() {
   if (!user) return <LoginScreen />
   if (!hasAppAccess(user)) return <SubscriptionOnboardingScreen />
 
+  // versiion 3.21 — sagli screens lazy load karte hain; fallback splash screen.
   return (
     <ClubProvider >
       <Suspense fallback={<SplashScreen />}>
